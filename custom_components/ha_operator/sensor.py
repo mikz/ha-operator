@@ -267,6 +267,8 @@ class ResourceSensor(OperatorEntity, SensorEntity):
             return {"target": target.to_dict() if target else None, **self.linked_entities}
         if self.key == "status":
             decision = self.runtime.decisions.get(self.identifier)
+            if not decision and not self.runtime.fault:
+                return None
             error = self.runtime.last_delivery_errors.get(self.identifier)
             retry = _timestamp(self.runtime.next_retry(self.identifier))
             failed_at = _timestamp(error["at"]) if error else None

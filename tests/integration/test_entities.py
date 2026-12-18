@@ -84,6 +84,8 @@ def fake_runtime():
         begin_reason_publication=lambda *args: None,
         requirement_results={"air": result},
         next_attempts={},
+        next_retry=Mock(return_value=None),
+        last_delivery_errors={},
         attempts={},
         last_commands={},
         fault=None,
@@ -307,6 +309,9 @@ def test_resource_sensors_keep_intent_separate(fake_runtime):
     assert status.extra_state_attributes == {
         "reason": "target not reached",
         "execution_reason": "target not reached",
+        "last_delivery_error": None,
+        "last_delivery_error_at": None,
+        "next_retry": None,
         "source": "manual",
     }
     assert expiry.native_value == datetime.fromtimestamp(2000, UTC)
