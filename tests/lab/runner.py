@@ -84,6 +84,21 @@ def validate_native_diagnostics(data):
 
     for row in data["resources"].values():
         assert "health" not in row
+        assert number(row.get("next_retry"))
+        if (error := row.get("last_delivery_error")) is not None:
+            assert isinstance(error, dict) and set(error) == {"reason", "at"}
+            assert error["at"] is not None and number(error["at"])
+            assert error["reason"] in {
+                "Supervisor is not ready",
+                "Supervisor is not running",
+                "Supervisor is frozen",
+                "Supervisor rejected the request",
+                "Service timed out",
+                "Connection failed",
+                "Service validation failed",
+                "Invalid service value",
+                "Home Assistant service failed",
+            }
         for key in {"desired", "observed"} & set(row):
             target(row[key])
         for key in ("manual", "last_command"):
@@ -762,6 +777,8 @@ class Lab:
                 "last_command",
                 "attempts",
                 "next_attempt",
+                "next_retry",
+                "last_delivery_error",
             }
             assert all(
                 set(row) == resource_fields | ({"return_monitor", "command_conditions"} & set(row))
