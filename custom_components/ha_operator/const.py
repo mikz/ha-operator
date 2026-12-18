@@ -2,7 +2,7 @@
 
 DOMAIN = "ha_operator"
 NAME = "HA Operator"
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 PLATFORMS = (
     "light",
     "cover",

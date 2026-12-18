@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
+from aiohasupervisor.exceptions import SupervisorServiceUnavailableError
 from homeassistant.components.cover import CoverEntityFeature
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -17,7 +18,9 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from custom_components.ha_operator.core import Target
+from custom_components.ha_operator.diagnostics import async_get_config_entry_diagnostics
 from custom_components.ha_operator.runtime import OperatorRuntime
+from custom_components.ha_operator.sensor import ResourceSensor
 
 FEATURES = int(CoverEntityFeature.SET_POSITION | CoverEntityFeature.STOP)
 
@@ -289,7 +292,21 @@ async def test_capability_loss_does_not_kill_worker(hass, runtime_factory, freez
     assert all(not task.done() for task in runtime._tasks)
 
 
-async def test_delivery_failure_is_retried_from_current_intent(hass, runtime_factory, freezer):
+@pytest.mark.parametrize(
+    ("cause", "reason"),
+    [
+        (TimeoutError("private token"), "Service timed out"),
+        (
+            SupervisorServiceUnavailableError(
+                "Supervisor is not ready to perform this operation, please try again later"
+            ),
+            "Supervisor is not ready",
+        ),
+    ],
+)
+async def test_delivery_failure_is_retried_from_current_intent(
+    hass, runtime_factory, freezer, cause, reason
+):
     factory, commands = runtime_factory
     reported(hass)
     runtime = await factory()
@@ -300,7 +317,7 @@ async def test_delivery_failure_is_retried_from_current_intent(hass, runtime_fac
         nonlocal calls
         calls += 1
         if calls == 1:
-            raise HomeAssistantError("device refused transport")
+            raise HomeAssistantError("private device address") from cause
         commands.append((call.service, dict(call.data), dt_util.utcnow().timestamp()))
 
     hass.services.async_register("cover", "set_cover_position", flaky)
@@ -308,8 +325,31 @@ async def test_delivery_failure_is_retried_from_current_intent(hass, runtime_fac
     await hass.async_block_till_done()
     assert runtime.last_commands == {}
     assert runtime.decisions["roof"].reason == "delivery_failed"
-    await advance(hass, freezer, 30)
+    status = ResourceSensor(runtime, "roof", "status")
+    attrs = status.extra_state_attributes
+    now = dt_util.utcnow()
+    due = (now + timedelta(seconds=30)).timestamp()
+    assert attrs["last_delivery_error"] == reason
+    assert datetime.fromisoformat(attrs["last_delivery_error_at"]) == now
+    assert datetime.fromisoformat(attrs["next_retry"]).timestamp() == due
+    error = {"reason": reason, "at": now.timestamp()}
+    explained = runtime.explain("roof")["resources"]["roof"]
+    diagnostics = await async_get_config_entry_diagnostics(hass, runtime.entry)
+    downloaded = next(iter(diagnostics["resources"].values()))
+    for details in (explained, downloaded):
+        assert details["last_delivery_error"] == error
+        assert details["next_retry"] == due
+        assert "private token" not in str(details)
+        assert "private device address" not in str(details)
+    await advance(hass, freezer, 29)
+    assert calls == 1
+    await advance(hass, freezer, 1)
     assert calls == 2 and len(commands) == 1
+    reported(hass, position=100)
+    await hass.async_block_till_done()
+    assert runtime.decisions["roof"].status == "satisfied"
+    assert status.extra_state_attributes["next_retry"] is None
+    assert runtime.explain("roof")["resources"]["roof"]["last_delivery_error"] == error
 
 
 async def test_stop_without_capability_reports_failure_but_holds_retry(

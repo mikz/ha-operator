@@ -149,6 +149,10 @@ async def async_get_config_entry_diagnostics(
             },
             "attempts": _number(runtime.attempts.get(identifier, 0)),
             "next_attempt": _number(runtime.next_attempts.get(identifier)),
+            "next_retry": _number(runtime.next_retry(identifier)),
+            "last_delivery_error": dict(error)
+            if (error := runtime.last_delivery_errors.get(identifier))
+            else None,
         }
         if "return_monitor" in config:
             monitor = runtime.return_monitor(identifier)

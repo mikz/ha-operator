@@ -60,6 +60,14 @@ Control status preserves its existing `reason` and `source` attributes.
 Desired may select an airflow provider while execution reports “target not reached.”
 The operator does not label a refusal as rain without a restriction signal.
 
+Control status shows the most recent service failure in `last_delivery_error`
+and `last_delivery_error_at` until the integration reloads. A successful retry
+clears the waiting state but keeps that history. `next_retry` shows the UTC
+deadline only while waiting. A blocked command has no scheduled retry.
+The timestamp attributes use ISO 8601. In `ha_operator.explain` and downloaded
+diagnostics, `last_delivery_error` contains `reason` and `at`, and timestamps
+use Unix seconds. Error summaries omit service payloads and raw exception text.
+
 Selection comes from the same synchronous evaluation as the target. Group
 expansion is bounded to 32 entities. Changing a group's active members updates
 the explanation even if the group's aggregate state stays on. Unchanged

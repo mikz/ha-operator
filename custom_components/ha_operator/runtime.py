@@ -102,6 +102,37 @@ type ContextKey = tuple[str, str | None] | tuple[str, str | None, str | None]
 type StateEvent = Event[EventStateChangedData] | Event[EventStateReportedData]
 
 
+class DeliveryError(TypedDict):
+    reason: str
+    at: float
+
+
+def _delivery_reason(error: HomeAssistantError | ValueError) -> str:
+    """Classify wrapped service failures without publishing third-party payloads."""
+    cause = error.__cause__ or error
+    if type(cause).__module__.startswith("aiohasupervisor."):
+        message = str(cause).lower()
+        if (
+            getattr(cause, "error_key", None) == "system_not_ready_error"
+            or "supervisor is not ready" in message
+        ):
+            return "Supervisor is not ready"
+        if "system is not running" in message or "system not running" in message:
+            return "Supervisor is not running"
+        if "frozen" in message or "freeze" in message:
+            return "Supervisor is frozen"
+        return "Supervisor rejected the request"
+    if isinstance(cause, TimeoutError):
+        return "Service timed out"
+    if isinstance(cause, ConnectionError):
+        return "Connection failed"
+    if isinstance(error, ServiceValidationError):
+        return "Service validation failed"
+    if isinstance(cause, ValueError):
+        return "Invalid service value"
+    return "Home Assistant service failed"
+
+
 class LastCommand(TypedDict):
     target: TargetData
     at: float
@@ -234,6 +265,7 @@ class OperatorRuntime:
         self._notification_contexts: dict[ContextKey, Context] = {}
         self.requirement_results: dict[str, RequirementResult] = {}
         self._requirement_details: dict[str, dict[str, object]] = {}
+        self.last_delivery_errors: dict[str, DeliveryError] = {}
         self.last_commands: dict[str, LastCommand] = {}
         self.next_attempts: dict[str, float] = {}
         self.attempts: dict[str, int] = {}
@@ -2492,6 +2524,10 @@ class OperatorRuntime:
                     self._errors.pop(resource_id, None)
             except (HomeAssistantError, ValueError) as err:
                 self._errors[resource_id] = "delivery_failed"
+                self.last_delivery_errors[resource_id] = {
+                    "reason": _delivery_reason(err),
+                    "at": _now(),
+                }
                 if (
                     not attempted
                     and not self._closed
@@ -2568,6 +2604,13 @@ class OperatorRuntime:
             }
         return requirements
 
+    def next_retry(self, resource_id: str) -> float | None:
+        """Exclude pacing deadlines held while blocked or actively dispatching."""
+        decision = self.decisions.get(resource_id)
+        if decision and decision.status == "waiting" and not self.fault and not self._closed:
+            return self.next_attempts.get(resource_id)
+        return None
+
     def explain(self, resource_id: str | None = None) -> dict[str, object]:
         if resource_id is not None:
             self._resource(resource_id)
@@ -2586,6 +2629,8 @@ class OperatorRuntime:
                     "manual": asdict(lease) if (lease := self.manual(key)) else None,
                     "last_command": self.last_commands.get(key),
                     "next_attempt": self.next_attempts.get(key),
+                    "next_retry": self.next_retry(key),
+                    "last_delivery_error": deepcopy(self.last_delivery_errors.get(key)),
                     "attempts": self.attempts.get(key, 0),
                     **(
                         {"conditions": self.condition_details(key)}
